@@ -10,7 +10,12 @@ IndexedDB so nothing is lost on refresh.
 - **Setup** — add/edit/remove judges and contestants (with song titles), and
   rename the four score criteria or change their maximum points.
 - **Scoring** — pick a judge, enter whole-number points with large touch-friendly
-  steppers, see live totals and completion progress. Saves automatically.
+  steppers, see live totals and completion progress. Saves automatically. A score
+  of `0` is valid; use `×` or **Clear** to actually remove a score.
+- **Clear & save points** — clear one criterion, one contestant's sheet, one
+  judge's scores, or every score while keeping the lineup. Named save points can
+  restore the whole competition; destructive actions create an automatic one
+  first.
 - **Printable score sheets** — generate one paper-ready sheet per judge with the
   contestant list, songs, criteria maximums, totals, instructions, and a
   signature line. A blank template is available too.
@@ -86,6 +91,11 @@ it will load offline and can be installed from the browser menu.
   tabulator's laptop or tablet).
 - Use **Export backup** before clearing browser data, and **Import backup** to
   move a finished competition to another device.
+- **Save points** live on this device (separate from JSON backups, up to 15).
+  Every clear, delete, reset, import, and restore creates an automatic save point
+  first, so a mistake can be rolled back from **Setup → Data & backup**.
+- **Clear all scores** removes only the scores; judges, contestants, and criteria
+  are kept. **Reset all** deletes the whole competition.
 - Clearing site data / “Clear browsing data” will delete the database.
 - The header pill shows **Saving…** and **Saved locally** so you can confirm
   writes.
@@ -93,7 +103,7 @@ it will load offline and can be installed from the browser menu.
 ## After changing the app
 
 If you edit `index.html`, `style.css`, `app.js`, `db.js`, or the icons, bump
-`CACHE_VERSION` at the top of `sw.js` (e.g. `fiesta-tabulator-v7`). Browsers
+`CACHE_VERSION` at the top of `sw.js` (e.g. `fiesta-tabulator-v8`). Browsers
 check `sw.js` for changes, install the new worker, and fetch the fresh assets on
 the next load. Otherwise returning users may see the cached old version until it
 revalidates.

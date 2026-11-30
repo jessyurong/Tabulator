@@ -19,14 +19,19 @@ const state = {
   activeJudge: null,
   activeView: "setup",
   filters: { query: "", status: "all" },
+  snapshots: [], // newest first; restore points are kept outside the competition data
   storageOK: true,
 };
+
+const MAX_SNAPSHOTS = 15;
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
 const esc = (text) =>
   String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const cloneData = (value) => (typeof structuredClone === "function" ? structuredClone(value) : JSON.parse(JSON.stringify(value)));
 
 const scoreKey = (judgeId, contestantId) => `${judgeId}-${contestantId}`;
 const maxTotal = () => state.criteria.reduce((sum, c) => sum + Number(c.max), 0);
@@ -419,6 +424,8 @@ function renderSetup() {
         <span class="empty-row-icon"><svg class="icon" aria-hidden="true"><use href="#icon-mic" /></svg></span>
         <span>No contestants yet. Add the first one above.</span>
       </li>`;
+
+  renderSnapshots();
 }
 
 function renderCriteriaForm() {
@@ -537,13 +544,14 @@ async function removeEntry(type, id) {
 
   const confirmed = await confirmDialog({
     title: `Remove ${item.name}?`,
-    message: `Any scores attached to this ${type} will be deleted too. This cannot be undone.`,
+    message: `Any scores attached to this ${type} will be deleted too. An automatic save point will be created first so this can be undone.`,
     confirmLabel: `Remove ${type}`,
     danger: true,
   });
   if (!confirmed) return;
 
   try {
+    await createSnapshot(`Before removing ${item.name}`, { auto: true });
     await persist(async () => {
       await DB.remove(isJudge ? "judges" : "contestants", id);
 
@@ -642,6 +650,12 @@ async function handleCriteriaSubmit(event) {
     return;
   }
 
+  try {
+    await createSnapshot("Before changing criteria", { auto: true });
+  } catch {
+    return;
+  }
+
   const adjusted = [];
   Object.values(state.scores).forEach((score) => {
     let changed = false;
@@ -682,6 +696,13 @@ async function handleResetCriteria() {
   if (!confirmed) return;
 
   const next = DEFAULT_CRITERIA.map((criterion) => ({ ...criterion }));
+
+  try {
+    await createSnapshot("Before restoring default criteria", { auto: true });
+  } catch {
+    return;
+  }
+
   const adjusted = [];
   Object.values(state.scores).forEach((score) => {
     let changed = false;
@@ -711,13 +732,15 @@ async function handleResetCriteria() {
 async function handleResetAll() {
   const confirmed = await confirmDialog({
     title: "Reset all data?",
-    message: "This deletes every judge, contestant, and score from this device. Export a backup first if you need a copy.",
+    message:
+      "This deletes every judge, contestant, and score from this device. An automatic save point will be created first, so you can restore it from the Data & backup card.",
     confirmLabel: "Reset everything",
     danger: true,
   });
   if (!confirmed) return;
 
   try {
+    await createSnapshot("Before reset all", { auto: true });
     await persist(() => DB.clearCompetition());
     state.judges = [];
     state.contestants = [];
@@ -830,7 +853,7 @@ async function handleImportFile(event) {
       message: `${pluralize(backup.judges.length, "judge")} and ${pluralize(
         backup.contestants.length,
         "contestant"
-      )} will replace everything currently on this device.`,
+      )} and all scores will replace everything currently on this device. An automatic save point will be created first.`,
       confirmLabel: "Import & replace",
       danger: true,
     });
@@ -838,6 +861,7 @@ async function handleImportFile(event) {
 
     const currentView = state.activeView;
 
+    await createSnapshot("Before importing backup", { auto: true });
     await persist(async () => {
       await DB.replaceAll(backup);
       await DB.put("settings", { key: "criteria", value: backup.criteria });
@@ -857,6 +881,195 @@ async function handleImportFile(event) {
     console.error("Import failed:", error);
     toast(error?.message || "Could not import that file.", "error");
   }
+}
+
+/* ---------------- Save points ---------------- */
+
+function currentSnapshotData() {
+  return cloneData({
+    judges: state.judges,
+    contestants: state.contestants,
+    scores: Object.values(state.scores),
+    criteria: state.criteria,
+    activeJudge: state.activeJudge,
+  });
+}
+
+function formatSnapshotDate(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "Unknown date";
+  return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+function snapshotActiveJudgeId(snapshot) {
+  const saved = Number(snapshot.activeJudge);
+  return (snapshot.judges || []).some((judge) => judge.id === saved) ? saved : snapshot.judges?.[0]?.id ?? null;
+}
+
+function applySnapshotToState(snapshot) {
+  state.judges = cloneData(snapshot.judges || []);
+  state.contestants = cloneData(snapshot.contestants || []);
+  state.scores = {};
+  (snapshot.scores || []).forEach((score) => {
+    if (score?.key) state.scores[score.key] = cloneData(score);
+  });
+  state.criteria = normalizeCriteria(snapshot.criteria);
+  state.activeJudge = snapshotActiveJudgeId(snapshot);
+  state.filters = { query: "", status: "all" };
+}
+
+async function pruneSnapshots() {
+  if (state.snapshots.length <= MAX_SNAPSHOTS) return;
+  const extras = state.snapshots.slice(MAX_SNAPSHOTS);
+  await Promise.all(extras.map((snapshot) => DB.remove("snapshots", snapshot.id)));
+  state.snapshots = state.snapshots.slice(0, MAX_SNAPSHOTS);
+}
+
+async function createSnapshot(label, { auto = false } = {}) {
+  const record = {
+    ...currentSnapshotData(),
+    label: String(label || "").trim().slice(0, 60) || `Save point ${formatSnapshotDate(new Date().toISOString())}`,
+    createdAt: new Date().toISOString(),
+    auto,
+  };
+  const id = await persist(() => DB.put("snapshots", record));
+  record.id = id;
+  state.snapshots.unshift(record);
+  await pruneSnapshots();
+  renderSnapshots();
+  return record;
+}
+
+function renderSnapshots() {
+  const panel = $("#snapshots-panel");
+  if (!panel) return;
+
+  const list = state.snapshots.length
+    ? `<ul class="snapshot-list">${state.snapshots
+        .map(
+          (snapshot) => `<li class="snapshot-item">
+            <div class="snapshot-main">
+              <strong>${esc(snapshot.label)}</strong>
+              <small>${esc(formatSnapshotDate(snapshot.createdAt))} · ${pluralize(
+                snapshot.judges.length,
+                "judge"
+              )}, ${pluralize(snapshot.contestants.length, "contestant")} · ${pluralize(
+                snapshot.scores.length,
+                "score sheet"
+              )}${snapshot.auto ? " · automatic" : ""}</small>
+            </div>
+            <div class="snapshot-actions">
+              <button type="button" class="btn btn-soft btn-sm" data-snapshot-action="restore" data-snapshot-id="${snapshot.id}">Restore</button>
+              <button type="button" class="icon-btn danger" data-snapshot-action="delete" data-snapshot-id="${snapshot.id}"
+                aria-label="Delete save point ${esc(snapshot.label)}">
+                <svg class="icon" aria-hidden="true"><use href="#icon-trash" /></svg>
+              </button>
+            </div>
+          </li>`
+        )
+        .join("")}</ul>`
+    : `<p class="snapshot-empty">No save points yet. Save one before finals or a big cleanup.</p>`;
+
+  panel.innerHTML = `
+    <div class="snapshot-head">
+      <div>
+        <h4>Save points</h4>
+        <p>Rewind judges, contestants, criteria, and scores to an earlier moment.</p>
+      </div>
+      <button type="button" class="btn btn-soft btn-sm" data-snapshot-action="save">
+        <svg class="icon" aria-hidden="true"><use href="#icon-shield" /></svg>Save a point
+      </button>
+    </div>
+    ${list}`;
+}
+
+async function handleSavePointClick() {
+  const values = await openDialog({
+    title: "Save a point",
+    message: "Stores the current lineup, criteria, and every score on this device.",
+    fields: [{ label: "Name (optional)", key: "label", placeholder: "e.g. Before finals", maxlength: 60 }],
+    confirmLabel: "Save point",
+  });
+  if (!values) return;
+
+  try {
+    await createSnapshot(values.label);
+    toast("Save point created.");
+  } catch {
+    /* handled by persist */
+  }
+}
+
+async function deleteSnapshot(id) {
+  const snapshot = state.snapshots.find((item) => item.id === id);
+  if (!snapshot) return;
+
+  const confirmed = await confirmDialog({
+    title: "Delete this save point?",
+    message: `"${snapshot.label}" will be removed. Your current data is not affected.`,
+    confirmLabel: "Delete save point",
+    danger: true,
+  });
+  if (!confirmed) return;
+
+  try {
+    await persist(() => DB.remove("snapshots", id));
+    state.snapshots = state.snapshots.filter((item) => item.id !== id);
+    renderSnapshots();
+    toast("Save point deleted.");
+  } catch {
+    /* handled by persist */
+  }
+}
+
+async function restoreSnapshot(id) {
+  const snapshot = state.snapshots.find((item) => item.id === id);
+  if (!snapshot) return;
+
+  const confirmed = await confirmDialog({
+    title: `Restore "${snapshot.label}"?`,
+    message:
+      "Current judges, contestants, criteria, and scores will be replaced. A save point of the current state is created first, so the restore can be undone.",
+    confirmLabel: "Restore save point",
+    danger: true,
+  });
+  if (!confirmed) return;
+
+  try {
+    await createSnapshot(`Before restoring ${snapshot.label}`, { auto: true });
+    await persist(async () => {
+      await DB.replaceAll({
+        judges: snapshot.judges,
+        contestants: snapshot.contestants,
+        scores: snapshot.scores,
+      });
+      await DB.put("settings", { key: "criteria", value: snapshot.criteria });
+      await DB.put("settings", { key: "activeJudge", value: snapshotActiveJudgeId(snapshot) });
+    });
+
+    applySnapshotToState(snapshot);
+    renderCriteriaForm();
+    renderSetup();
+    showView(state.activeView, { persistView: false, scroll: false });
+    toast("Save point restored.");
+  } catch {
+    /* handled by persist */
+  }
+}
+
+function handleSnapshotsClick(event) {
+  const button = event.target.closest?.("[data-snapshot-action]");
+  if (!button) return;
+
+  const action = button.dataset.snapshotAction;
+  if (action === "save") {
+    handleSavePointClick();
+    return;
+  }
+
+  const id = Number(button.dataset.snapshotId);
+  if (action === "restore") restoreSnapshot(id);
+  if (action === "delete") deleteSnapshot(id);
 }
 
 /* ---------------- Scoring ---------------- */
@@ -912,7 +1125,7 @@ function renderScoring() {
       <div class="page-head-text">
         <p class="eyebrow">Live scoring</p>
         <h2 id="scoring-title">Score the performances</h2>
-        <p class="page-sub">Pick a judge, then enter points for each contestant. Every change saves automatically.</p>
+        <p class="page-sub">Pick a judge, then enter points for each contestant. Every change saves automatically. A score of 0 is valid — use × or Clear to remove a score.</p>
       </div>
     </div>
 
@@ -920,6 +1133,11 @@ function renderScoring() {
       <div class="judge-panel-main">
         <span class="field-label">Scoring as</span>
         <div class="chip-row" id="judge-chips">${chips}</div>
+        <div class="judge-tools">
+          <button type="button" class="btn btn-ghost btn-sm" data-clear-judge="${judge.id}">
+            <svg class="icon" aria-hidden="true"><use href="#icon-trash" /></svg>Clear this judge's scores
+          </button>
+        </div>
       </div>
       <div class="judge-progress">
         <div class="ring" id="judge-ring" style="--p:${percent}" role="img" aria-label="${done} of ${total} contestants scored">
@@ -1001,6 +1219,8 @@ function renderScoreGrid() {
                 value="${value}" placeholder="–" aria-label="${esc(criterion.label)} for ${esc(contestant.name)}" />
               <button type="button" class="step" data-step="1" data-contestant="${contestant.id}" data-criterion="${criterion.id}"
                 aria-label="Increase ${esc(criterion.label)} for ${esc(contestant.name)}">+</button>
+              <button type="button" class="step step-clear" data-clear-score data-contestant="${contestant.id}" data-criterion="${criterion.id}"
+                aria-label="Clear ${esc(criterion.label)} for ${esc(contestant.name)}">×</button>
             </div>
           </div>`;
         })
@@ -1026,7 +1246,11 @@ function renderScoreGrid() {
         <div class="criteria">${criteria}</div>
         <footer class="score-card-foot">
           <span class="save-note">${hasAny ? "Saved automatically" : "Tap a score to begin"}</span>
-          ${statusChip}
+          <div class="card-foot-actions">
+            <button type="button" class="clear-link" data-clear-contestant="${contestant.id}"
+              aria-label="Clear all scores for ${esc(contestant.name)} from this judge">Clear</button>
+            ${statusChip}
+          </div>
         </footer>
       </article>`;
     })
@@ -1145,6 +1369,95 @@ function applyScoreValue(input, rawValue) {
   persist(() => DB.put("scores", score)).catch(() => {});
 }
 
+async function removeScoreRecord(judgeId, contestantId) {
+  const key = scoreKey(judgeId, contestantId);
+  if (!state.scores[key]) return false;
+  await DB.remove("scores", key);
+  delete state.scores[key];
+  return true;
+}
+
+async function clearContestantScore(contestantId) {
+  const judge = getActiveJudge();
+  const contestant = state.contestants.find((item) => item.id === contestantId);
+  if (!judge || !contestant || !getScore(judge.id, contestantId)) return;
+
+  const confirmed = await confirmDialog({
+    title: `Clear ${contestant.name}'s score?`,
+    message: `Every criterion entered by ${judge.name} for this contestant will be removed. Judges and contestants stay on the list. An automatic save point will be created first.`,
+    confirmLabel: "Clear score",
+    danger: true,
+  });
+  if (!confirmed) return;
+
+  try {
+    await createSnapshot(`Before clearing ${contestant.name}`, { auto: true });
+    await persist(() => removeScoreRecord(judge.id, contestantId));
+    updateScoreCard(contestantId);
+    updateScoringProgress();
+    toast(`Score cleared for ${contestant.name}.`);
+  } catch {
+    /* handled by persist */
+  }
+}
+
+async function clearJudgeScores(judgeId) {
+  const judge = state.judges.find((item) => item.id === judgeId);
+  if (!judge) return;
+
+  const keys = Object.values(state.scores)
+    .filter((score) => score.judgeId === judgeId)
+    .map((score) => score.key);
+  if (!keys.length) {
+    toast(`${judge.name} has no scores to clear.`, "info");
+    return;
+  }
+
+  const confirmed = await confirmDialog({
+    title: `Clear ${judge.name}'s scores?`,
+    message: `${pluralize(keys.length, "score sheet")} will be removed. Contestants, other judges, and criteria are not affected. An automatic save point will be created first.`,
+    confirmLabel: "Clear scores",
+    danger: true,
+  });
+  if (!confirmed) return;
+
+  try {
+    await createSnapshot(`Before clearing ${judge.name}'s scores`, { auto: true });
+    await persist(() => Promise.all(keys.map((key) => DB.remove("scores", key))));
+    keys.forEach((key) => delete state.scores[key]);
+    renderScoring();
+    toast(`Cleared ${pluralize(keys.length, "score sheet")} for ${judge.name}.`);
+  } catch {
+    /* handled by persist */
+  }
+}
+
+async function clearAllScores() {
+  const count = Object.keys(state.scores).length;
+  if (!count) {
+    toast("There are no scores to clear.", "info");
+    return;
+  }
+
+  const confirmed = await confirmDialog({
+    title: "Clear all scores?",
+    message: `All ${pluralize(count, "score sheet")} will be removed. Judges, contestants, and criteria stay exactly as they are. An automatic save point will be created first.`,
+    confirmLabel: "Clear all scores",
+    danger: true,
+  });
+  if (!confirmed) return;
+
+  try {
+    await createSnapshot("Before clearing all scores", { auto: true });
+    await persist(() => DB.clear("scores"));
+    state.scores = {};
+    renderSetup();
+    toast("All scores cleared. Lineup kept.");
+  } catch {
+    /* handled by persist */
+  }
+}
+
 function handleScoringClick(event) {
   const chip = event.target.closest?.("[data-judge-id]");
   if (chip) {
@@ -1153,6 +1466,25 @@ function handleScoringClick(event) {
     state.activeJudge = id;
     saveSetting("activeJudge", id);
     renderScoring();
+    return;
+  }
+
+  const clearScore = event.target.closest?.("[data-clear-score]");
+  if (clearScore) {
+    const input = clearScore.closest(".stepper")?.querySelector("input[data-score-input]");
+    if (input) applyScoreValue(input, "");
+    return;
+  }
+
+  const clearContestant = event.target.closest?.("[data-clear-contestant]");
+  if (clearContestant) {
+    clearContestantScore(Number(clearContestant.dataset.clearContestant));
+    return;
+  }
+
+  const clearJudge = event.target.closest?.("[data-clear-judge]");
+  if (clearJudge) {
+    clearJudgeScores(Number(clearJudge.dataset.clearJudge));
     return;
   }
 
@@ -1772,11 +2104,12 @@ function setupPWA() {
 /* ---------------- Init ---------------- */
 
 async function loadState() {
-  const [judges, contestants, scores, settings] = await Promise.all([
+  const [judges, contestants, scores, settings, snapshots] = await Promise.all([
     DB.getAll("judges"),
     DB.getAll("contestants"),
     DB.getAll("scores"),
     DB.getAll("settings"),
+    DB.getAll("snapshots"),
   ]);
 
   state.judges = judges;
@@ -1785,6 +2118,7 @@ async function loadState() {
   scores.forEach((score) => {
     if (score?.key) state.scores[score.key] = score;
   });
+  state.snapshots = snapshots.sort((a, b) => Number(b.id) - Number(a.id)).slice(0, MAX_SNAPSHOTS);
 
   const settingsMap = {};
   settings.forEach((setting) => {
@@ -1818,7 +2152,9 @@ function bindEvents() {
   $("#export-btn").addEventListener("click", exportBackup);
   $("#import-btn").addEventListener("click", () => $("#import-file").click());
   $("#import-file").addEventListener("change", handleImportFile);
+  $("#clear-scores-btn").addEventListener("click", clearAllScores);
   $("#reset-btn").addEventListener("click", handleResetAll);
+  $("#snapshots-panel").addEventListener("click", handleSnapshotsClick);
 
   const scoring = $("#scoring");
   scoring.addEventListener("click", handleScoringClick);

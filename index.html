@@ -263,16 +263,20 @@
               </button>
               <input type="file" id="import-file" accept="application/json,.json" hidden />
             </div>
+            <div id="snapshots-panel" class="snapshots-panel"></div>
             <div class="storage-note">
               <svg class="icon" aria-hidden="true"><use href="#icon-shield" /></svg>
               <p><strong>Protected by IndexedDB.</strong> Refreshing, closing the tab, or going offline won't erase your scores.</p>
             </div>
             <div class="danger-zone">
               <div>
-                <h4>Reset everything</h4>
-                <p>Deletes all judges, contestants, and scores from this device.</p>
+                <h4>Danger zone</h4>
+                <p>Clear only the scores, or delete the entire competition.</p>
               </div>
-              <button type="button" class="btn btn-danger-ghost" id="reset-btn">Reset all</button>
+              <div class="danger-actions">
+                <button type="button" class="btn btn-soft" id="clear-scores-btn">Clear all scores</button>
+                <button type="button" class="btn btn-danger-ghost" id="reset-btn">Reset all</button>
+              </div>
             </div>
           </div>
         </div>

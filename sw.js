@@ -3,7 +3,7 @@
 // file for byte changes on each visit and installs the new cache in the
 // background.
 
-const CACHE_VERSION = "fiesta-tabulator-v7";
+const CACHE_VERSION = "fiesta-tabulator-v8";
 const APP_SHELL = [
   "./",
   "./index.html",

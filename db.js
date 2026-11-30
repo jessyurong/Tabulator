@@ -7,7 +7,7 @@
 // survives a refresh.
 
 const DB_NAME = "tabulator-db";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const FALLBACK_KEY = "tabulator-local-backup-v1";
 
 const STORE_CONFIG = {
@@ -15,6 +15,9 @@ const STORE_CONFIG = {
   contestants: { keyPath: "id", autoIncrement: true },
   scores: { keyPath: "key" },
   settings: { keyPath: "key" },
+  // Restore points are kept outside clearCompetition()/replaceAll() so a
+  // destructive action can always be rolled back.
+  snapshots: { keyPath: "id", autoIncrement: true },
 };
 
 let dbPromise = null;
@@ -73,7 +76,8 @@ function emptyFallbackData() {
     contestants: [],
     scores: [],
     settings: [],
-    counters: { judges: 1, contestants: 1 },
+    snapshots: [],
+    counters: { judges: 1, contestants: 1, snapshots: 1 },
   };
 }
 
@@ -88,10 +92,11 @@ function createFallback() {
     } catch {
       memory = emptyFallbackData();
     }
-    ["judges", "contestants", "scores", "settings"].forEach((store) => {
+    ["judges", "contestants", "scores", "settings", "snapshots"].forEach((store) => {
       if (!Array.isArray(memory[store])) memory[store] = [];
     });
-    if (!memory.counters) memory.counters = { judges: 1, contestants: 1 };
+    if (!memory.counters) memory.counters = { judges: 1, contestants: 1, snapshots: 1 };
+    if (!memory.counters.snapshots) memory.counters.snapshots = 1;
     return memory;
   };
 
@@ -127,7 +132,7 @@ function createFallback() {
       const data = read();
       const record = clone(value);
 
-      if (store === "judges" || store === "contestants") {
+      if (store === "judges" || store === "contestants" || store === "snapshots") {
         if (record.id === undefined || record.id === null) record.id = nextId(store);
         const numeric = Number(record.id);
         data.counters[store] = Math.max(Number(data.counters[store]) || 1, numeric + 1);
@@ -166,6 +171,7 @@ function createFallback() {
       data.counters = {
         judges: Math.max(1, ...data.judges.map((item) => Number(item.id) + 1), 1),
         contestants: Math.max(1, ...data.contestants.map((item) => Number(item.id) + 1), 1),
+        snapshots: Math.max(1, Number(data.counters?.snapshots) || 1),
       };
       write();
     },
