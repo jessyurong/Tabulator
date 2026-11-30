@@ -1,0 +1,65 @@
+{
+  "name": "Fiesta sa Ani Tabulator",
+  "short_name": "Fiesta",
+  "description": "A fast, offline-friendly tabulator for the Fiesta sa Ani singing competition. Judges' scores are saved on your device.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#f4f1e9",
+  "theme_color": "#132a1d",
+  "lang": "en",
+  "dir": "ltr",
+  "categories": ["productivity", "entertainment"],
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Scoring",
+      "short_name": "Scoring",
+      "description": "Enter judges' scores",
+      "url": "./?view=scoring",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Results",
+      "short_name": "Results",
+      "description": "See the live ranking",
+      "url": "./?view=results",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Score sheets",
+      "short_name": "Sheets",
+      "description": "Print judges' score sheets",
+      "url": "./?view=sheets",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}
